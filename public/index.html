@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D チンチロ (Multiplayer)</title>
+    <link rel="stylesheet" href="style.css">
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://esm.sh/three@0.160.0",
+            "three/addons/": "https://esm.sh/three@0.160.0/examples/jsm/",
+            "cannon-es": "https://esm.sh/cannon-es@0.20.0"
+        }
+    }
+    </script>
+    <script src="/socket.io/socket.io.js"></script>
+</head>
+
+<body>
+    <div id="ui-layer">
+        <!-- Lobby Screen -->
+        <div id="lobby-screen" class="panel">
+            <h1>チンチロ Online</h1>
+            <div id="lobby-controls">
+                <input type="text" id="player-name-input" class="room-input" placeholder="名前 (任意)" maxlength="10"
+                    style="margin-bottom: 20px;">
+                <br>
+                <button id="create-room-btn">部屋を作る</button>
+                <br><br>
+                <input type="text" id="room-code-input" class="room-input" placeholder="部屋コード (4桁)" maxlength="4">
+                <button id="join-room-btn">参加する</button>
+            </div>
+            <div id="host-controls"
+                style="margin-top: 20px; display: none; text-align: left; background: rgba(0,0,0,0.3); padding: 10px; border-radius: 5px;">
+                <label style="color: #fff; font-size: 0.9rem;">合計人数 (CPU補充):</label>
+                <select id="player-count-select" style="padding: 5px; margin-left: 10px;">
+                    <option value="2">2人</option>
+                    <option value="3">3人</option>
+                    <option value="4" selected>4人</option>
+                </select>
+            </div>
+        </div>
+
+        <!-- Waiting / Start Screen -->
+        <div id="start-screen" class="panel" style="display: none;">
+            <h1>待機中...</h1>
+            <p>Room: <span id="current-room-code" style="font-weight:bold; color:#ffca28;">????</span></p>
+            <div id="player-list" class="room-list">
+                <!-- Players will be listed here -->
+            </div>
+
+            <!-- Host Controls for Start -->
+            <div id="start-controls" style="display: none;">
+                <div style="margin-bottom: 15px;">
+                    <label style="color: #fff; margin-right: 10px;">合計人数:</label>
+                    <select id="lobby-player-count">
+                        <option value="2">2人</option>
+                        <option value="3">3人</option>
+                        <option value="4" selected>4人</option>
+                    </select>
+                </div>
+                <button id="start-game-btn">GAME START</button>
+            </div>
+
+            <p id="waiting-msg">ホストが開始するのを待っています...</p>
+        </div>
+
+        <!-- Game HUD -->
+        <div id="hud" class="panel" style="display: none;">
+            <div id="score-area">
+                <div class="score-header"
+                    style="display: grid; grid-template-columns: 80px 70px 60px 1fr; gap: 5px; margin-bottom: 5px; border-bottom: 1px solid #555; padding-bottom: 2px; font-weight: bold; color: #ffca28; font-size: 0.8rem;">
+                    <span>名前</span>
+                    <span>所持金</span>
+                    <span>賭け</span>
+                    <span>役</span>
+                </div>
+                <div class="score-box" id="p-score"></div>
+                <div class="score-box" id="c1-score"></div>
+                <div class="score-box" id="c2-score"></div>
+                <div class="score-box" id="c3-score"></div>
+            </div>
+            <div id="dealer-info"
+                style="margin-top: 5px; text-align:right; border-top: 1px solid #555; padding-top: 5px; font-size: 0.9rem;">
+                親: <span id="dealer-name">-</span>
+            </div>
+        </div>
+
+        <!-- Rate Table -->
+        <div id="rate-table">
+            <div><b>ピンゾロ</b>: 5倍 (即勝利)</div>
+            <div><b>アラシ</b>: 3倍</div>
+            <div><b>シゴロ</b>: 2倍</div>
+            <div><b>ヒフミ</b>: 2倍払い</div>
+            <div><b>目なし</b>: 払い</div>
+        </div>
+    </div>
+
+    <div id="message-area" class="panel"></div>
+
+    <div id="bet-modal" class="panel">
+        <h2>賭け金設定</h2>
+        <input type="number" id="bet-input" value="100" min="10" max="1000" step="10">
+        <br>
+        <button id="bet-confirm-btn" style="padding: 10px 30px; font-size: 1.2rem; margin-top: 20px;">決定</button>
+    </div>
+
+    <div id="controls">
+        <button id="roll-btn">賽を振る</button>
+    </div>
+
+    <!-- Chat Container -->
+    <div id="chat-container" style="display: none;"> <!-- Hidden initially, shown on game start? Or always visible? -->
+        <div id="chat-history"></div>
+        <div id="chat-input-area">
+            <input type="text" id="chat-input" placeholder="チャット...">
+            <button id="chat-send">送</button>
+        </div>
+    </div>
+
+    <script type="module">
+        import { ChinchiroGame } from './game.js';
+
+        const socket = io();
+        let game = null;
+
+        // --- Lobby Logic ---
+        const lobbyScreen = document.getElementById('lobby-screen');
+        const startScreen = document.getElementById('start-screen');
+        const createBtn = document.getElementById('create-room-btn');
+        const joinBtn = document.getElementById('join-room-btn');
+        const roomInput = document.getElementById('room-code-input');
+        const nameInput = document.getElementById('player-name-input');
+        const roomCodeDisplay = document.getElementById('current-room-code');
+        const startBtn = document.getElementById('start-game-btn');
+        const waitingMsg = document.getElementById('waiting-msg');
+
+        const startControls = document.getElementById('start-controls');
+        const playerCountSelect = document.getElementById('lobby-player-count');
+
+        // Check URL for Room Code
+        const urlParams = new URLSearchParams(window.location.search);
+        const urlRoom = urlParams.get('room');
+        if (urlRoom) {
+            roomInput.value = urlRoom;
+        }
+
+        // Load name
+        const savedName = sessionStorage.getItem('chinchiro_name');
+        if (savedName) nameInput.value = savedName;
+
+        createBtn.onclick = () => {
+            const name = nameInput.value.trim() || "Player";
+            sessionStorage.setItem('chinchiro_name', name);
+            socket.emit('create_room', { name: name });
+        };
+
+        joinBtn.onclick = () => {
+            const code = roomInput.value.toUpperCase();
+            const name = nameInput.value.trim() || "Player";
+            if (code.length === 4) {
+                sessionStorage.setItem('chinchiro_name', name);
+                socket.emit('join_room', { code: code, name: name });
+            } else {
+                alert("4桁のコードを入力してください");
+            }
+        };
+
+        startBtn.onclick = () => {
+            const count = playerCountSelect.value;
+            socket.emit('start_game', { targetCount: count });
+        };
+
+        // --- Socket Events ---
+
+        socket.on('room_created', (code) => {
+            enterWaitingRoom(code, true);
+        });
+
+        socket.on('room_joined', (data) => {
+            enterWaitingRoom(data.roomCode, data.hostId === socket.id);
+        });
+
+        socket.on('error', (msg) => {
+            alert(msg);
+        });
+
+        socket.on('update_players', (players) => {
+            const list = document.getElementById('player-list');
+            list.innerHTML = players.map(p => `<div>${p.name} ${p.id === socket.id ? "(あなた)" : ""}</div>`).join('');
+        });
+
+        socket.on('reset_to_lobby', () => {
+            // Game instance cleans itself up via its own listener.
+            // We just need to ensure the variable is reset if needed, 
+            // but 'game' variable here will just be overwritten next start.
+            console.log("Returned to lobby");
+        });
+
+        socket.on('game_start', (data) => {
+            startScreen.style.display = 'none';
+            document.getElementById('hud').style.display = 'block';
+            document.getElementById('chat-container').style.display = 'flex';
+            document.getElementById('rate-table').style.display = 'block';
+
+            // Initialize Game
+            if (game) {
+                // If game object exists (restarting?), it might have been cleaned up but verify.
+                // We'll just create a new one.
+                game = new ChinchiroGame(socket, data);
+                game.audio.resume();
+            } else {
+                game = new ChinchiroGame(socket, data);
+                game.audio.resume();
+            }
+        });
+
+        function enterWaitingRoom(code, isHost) {
+            lobbyScreen.style.display = 'none';
+            startScreen.style.display = 'flex';
+            roomCodeDisplay.innerText = code;
+
+            // Update URL for sharing
+            const newUrl = window.location.protocol + "//" + window.location.host + window.location.pathname + '?room=' + code;
+            window.history.pushState({ path: newUrl }, '', newUrl);
+
+            if (isHost) {
+                startControls.style.display = 'block';
+                waitingMsg.style.display = 'none';
+            } else {
+                startControls.style.display = 'none';
+                waitingMsg.style.display = 'block';
+            }
+        }
+
+    </script>
+</body>
+
+</html>
